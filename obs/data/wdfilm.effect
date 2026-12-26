@@ -1,0 +1,290 @@
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d halation_tex;
+uniform texture3d clut_3d;
+
+uniform float3 clut_scale;
+uniform float3 clut_offset;
+
+uniform float2 texel_size;
+uniform float2 frame_size;
+
+uniform float look_amount;
+uniform float exposure_gain;
+uniform float3 wb_gain;
+uniform float halation_strength;
+uniform float halation_threshold;
+uniform float3 halation_color;
+
+uniform float vignette_strength;
+uniform float grain_amount;
+uniform float grain_scale;
+uniform float grain_seed;
+uniform float grain_chroma;
+
+sampler_state textureSampler {
+	Filter    = Linear;
+	AddressU  = Clamp;
+	AddressV  = Clamp;
+	AddressW  = Clamp;
+};
+
+struct VertDataIn {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+struct VertDataOut {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertDataOut VSDefault(VertDataIn v_in)
+{
+	VertDataOut vert_out;
+	vert_out.uv = v_in.uv;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	return vert_out;
+}
+
+float srgb_linear_to_nonlinear_ch(float u)
+{
+	float x = max(u, 0.0);
+	return (x <= 0.0031308) ? (12.92 * x) : ((1.055 * pow(x, 1.0 / 2.4)) - 0.055);
+}
+
+float3 srgb_linear_to_nonlinear(float3 v)
+{
+	return float3(
+		srgb_linear_to_nonlinear_ch(v.r),
+		srgb_linear_to_nonlinear_ch(v.g),
+		srgb_linear_to_nonlinear_ch(v.b)
+	);
+}
+
+float srgb_nonlinear_to_linear_ch(float u)
+{
+	float x = saturate(u);
+	return (x <= 0.04045) ? (x / 12.92) : pow((x + 0.055) / 1.055, 2.4);
+}
+
+float3 srgb_nonlinear_to_linear(float3 v)
+{
+	return float3(
+		srgb_nonlinear_to_linear_ch(v.r),
+		srgb_nonlinear_to_linear_ch(v.g),
+		srgb_nonlinear_to_linear_ch(v.b)
+	);
+}
+
+// Smooth highlight soft-knee so linear halation energy > 1.0 rolls gently into the LUT shoulder
+float3 soft_compress_halation(float3 lin_rgb)
+{
+	float3 base = max(lin_rgb, float3(0.0, 0.0, 0.0));
+	float3 over = max(base - float3(0.92, 0.92, 0.92), float3(0.0, 0.0, 0.0));
+	float3 rolled = float3(0.92, 0.92, 0.92) + (0.08 * over) / (over + float3(0.08, 0.08, 0.08));
+	return min(base, rolled);
+}
+
+// Pure floating-point 2D hash -> [-1, 1] (portable across D3D11, OpenGL, and Metal)
+float hash12(float2 p, float seed)
+{
+	float3 p3 = frac(float3(p.x, p.y, p.x) * 0.1031 + float3(seed * 0.173, seed * 0.291, seed * 0.419));
+	p3 += dot(p3, p3.yzx + 33.33);
+	return frac((p3.x + p3.y) * p3.z) * 2.0 - 1.0;
+}
+
+// Smooth bilinear value-noise dye cloud (lowers high-frequency DCT entropy for livestream encoders)
+float dye_cloud_noise(float2 coord, float seed)
+{
+	float2 i = floor(coord);
+	float2 f = frac(coord);
+	float2 u = f * f * (3.0 - 2.0 * f);
+
+	float a = hash12(i + float2(0.0, 0.0), seed);
+	float b = hash12(i + float2(1.0, 0.0), seed);
+	float c = hash12(i + float2(0.0, 1.0), seed);
+	float d = hash12(i + float2(1.0, 1.0), seed);
+
+	return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+float3 apply_lens_vignette(float3 lin_rgb, float2 uv)
+{
+	if (vignette_strength <= 0.0001) {
+		return lin_rgb;
+	}
+	float2 d = (uv - float2(0.5, 0.5)) * 2.0;
+	float aspect = frame_size.x / max(frame_size.y, 1.0);
+	d.x *= aspect / 1.7777778;
+	float r2 = dot(d, d) * 0.5;
+	float cos_t = rsqrt(1.0 + r2 * vignette_strength);
+	float falloff = cos_t * cos_t * cos_t * cos_t;
+	return lin_rgb * falloff;
+}
+
+float3 apply_dye_cloud_grain(float3 lin_rgb, float2 uv)
+{
+	if (grain_amount <= 0.0001) {
+		return lin_rgb;
+	}
+	float3 srgb = srgb_linear_to_nonlinear(saturate(lin_rgb));
+	float luma = dot(srgb, float3(0.2126, 0.7152, 0.0722));
+
+	// Midtone density-weighted envelope (clean shadows and clean specular highlights)
+	float toe = smoothstep(0.02, 0.22, luma);
+	float shoulder = 1.0 - smoothstep(0.72, 1.02, luma);
+	float env = 0.22 + 0.78 * (toe * shoulder);
+
+	float2 px = uv * frame_size / max(grain_scale, 0.5);
+	float n_luma = dye_cloud_noise(px, grain_seed) * 0.72
+	             + dye_cloud_noise(px * 1.93 + float2(17.3, 9.1), grain_seed + 11.7) * 0.28;
+
+	float3 n_rgb = float3(n_luma, n_luma, n_luma);
+	if (grain_chroma > 0.001) {
+		float nr = dye_cloud_noise(px + float2(31.7, 13.1), grain_seed + 3.1);
+		float nb = dye_cloud_noise(px + float2(5.9, 47.3), grain_seed + 7.3);
+		float3 chroma = float3(nr, -0.5 * (nr + nb), nb);
+		n_rgb = lerp(n_rgb, n_rgb + chroma * 0.65, grain_chroma);
+	}
+
+	float amp = grain_amount * 0.055 * env;
+	float3 grained_srgb = saturate(srgb + n_rgb * amp);
+	return srgb_nonlinear_to_linear(grained_srgb);
+}
+
+// =========================================================================
+// Dual-Kawase 1/4-Res Linear Halation Passes
+// =========================================================================
+
+float3 extract_halation_bright(float3 lin_rgb)
+{
+	float3 adj = max(lin_rgb * (wb_gain * exposure_gain), float3(0.0, 0.0, 0.0));
+	float luma = dot(adj, float3(0.2126, 0.7152, 0.0722));
+	float excess = max(luma - halation_threshold, 0.0);
+	// Soft knee onset around halation_threshold
+	float knee = excess * excess / (excess + 0.18);
+	float3 energy = adj * (knee / max(luma, 0.0001));
+	return energy * halation_color;
+}
+
+float4 PSHalationThresholdDown(VertDataOut v_in) : TARGET
+{
+	float2 hp = texel_size * 0.5;
+	float3 c0 = extract_halation_bright(image.Sample(textureSampler, v_in.uv + float2(-hp.x, -hp.y)).rgb);
+	float3 c1 = extract_halation_bright(image.Sample(textureSampler, v_in.uv + float2( hp.x, -hp.y)).rgb);
+	float3 c2 = extract_halation_bright(image.Sample(textureSampler, v_in.uv + float2(-hp.x,  hp.y)).rgb);
+	float3 c3 = extract_halation_bright(image.Sample(textureSampler, v_in.uv + float2( hp.x,  hp.y)).rgb);
+	return float4((c0 + c1 + c2 + c3) * 0.25, 1.0);
+}
+
+float4 PSKawaseDown(VertDataOut v_in) : TARGET
+{
+	float2 hp = texel_size;
+	float3 sum = image.Sample(textureSampler, v_in.uv).rgb * 4.0;
+	sum += image.Sample(textureSampler, v_in.uv + float2(-hp.x, -hp.y)).rgb;
+	sum += image.Sample(textureSampler, v_in.uv + float2( hp.x, -hp.y)).rgb;
+	sum += image.Sample(textureSampler, v_in.uv + float2(-hp.x,  hp.y)).rgb;
+	sum += image.Sample(textureSampler, v_in.uv + float2( hp.x,  hp.y)).rgb;
+	return float4(sum * 0.125, 1.0);
+}
+
+float4 PSKawaseUp(VertDataOut v_in) : TARGET
+{
+	float2 hp = texel_size * 0.25;
+	float3 sum = float3(0.0, 0.0, 0.0);
+	sum += image.Sample(textureSampler, v_in.uv + float2(-hp.x * 2.0, 0.0)).rgb;
+	sum += image.Sample(textureSampler, v_in.uv + float2(-hp.x,  hp.y)).rgb * 2.0;
+	sum += image.Sample(textureSampler, v_in.uv + float2(0.0,  hp.y * 2.0)).rgb;
+	sum += image.Sample(textureSampler, v_in.uv + float2( hp.x,  hp.y)).rgb * 2.0;
+	sum += image.Sample(textureSampler, v_in.uv + float2( hp.x * 2.0, 0.0)).rgb;
+	sum += image.Sample(textureSampler, v_in.uv + float2( hp.x, -hp.y)).rgb * 2.0;
+	sum += image.Sample(textureSampler, v_in.uv + float2(0.0, -hp.y * 2.0)).rgb;
+	sum += image.Sample(textureSampler, v_in.uv + float2(-hp.x, -hp.y)).rgb * 2.0;
+	return float4(sum / 12.0, 1.0);
+}
+
+// =========================================================================
+// Main Film Emulation Composite Passes
+// =========================================================================
+
+float4 shade_film(float4 src_rgba, float2 uv, float3 hal_lin)
+{
+	float alpha = src_rgba.a;
+	float3 orig_lin = src_rgba.rgb * ((alpha > 0.0) ? (1.0 / alpha) : 0.0);
+
+	// 1. Pre-film linear exposure/WB trim, lens vignette & linear halation scatter before 3D film LUT
+	float3 pre_film = max(orig_lin * (wb_gain * exposure_gain), float3(0.0, 0.0, 0.0));
+	pre_film = apply_lens_vignette(pre_film, uv);
+	pre_film = soft_compress_halation(pre_film + hal_lin * halation_strength);
+
+	// 2. Single hardware trilinear 3D LUT lookup (baked full spectral + H&D + print stock)
+	float3 srgb_in = srgb_linear_to_nonlinear(saturate(pre_film));
+	float3 clut_uvw = srgb_in * clut_scale + clut_offset;
+	float3 film_lin = clut_3d.Sample(textureSampler, clut_uvw).rgb;
+
+	// 3. Stream-encoder-safe dye-cloud grain
+	film_lin = apply_dye_cloud_grain(film_lin, uv);
+
+	// 4. Blend with original camera feed by Look Strength
+	float3 final_lin = lerp(orig_lin, film_lin, saturate(look_amount));
+	return float4(final_lin * alpha, alpha);
+}
+
+float4 PSFilmDirect(VertDataOut v_in) : TARGET
+{
+	float4 src = image.Sample(textureSampler, v_in.uv);
+	return shade_film(src, v_in.uv, float3(0.0, 0.0, 0.0));
+}
+
+float4 PSFilmWithHalation(VertDataOut v_in) : TARGET
+{
+	float4 src = image.Sample(textureSampler, v_in.uv);
+	float3 hal = halation_tex.Sample(textureSampler, v_in.uv).rgb;
+	return shade_film(src, v_in.uv, hal);
+}
+
+technique HalationThresholdDown
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSHalationThresholdDown(v_in);
+	}
+}
+
+technique KawaseDown
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSKawaseDown(v_in);
+	}
+}
+
+technique KawaseUp
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSKawaseUp(v_in);
+	}
+}
+
+technique DrawFilmDirect
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFilmDirect(v_in);
+	}
+}
+
+technique DrawFilmWithHalation
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFilmWithHalation(v_in);
+	}
+}

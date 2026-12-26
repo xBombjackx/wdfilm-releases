@@ -1,0 +1,71 @@
+Werewolf Dynamics Film Emulation (wdfilm) — Third-Party Software Notices
+========================================================================
+
+1. Proprietary Suite vs. Standalone Open-Source OBS Plugin
+----------------------------------------------------------
+- The main `wdfilm` suite (`wdfilm` desktop/browser application, `wdfilm_cli`,
+  and the DaVinci Resolve / OpenFX plugin `wdfilm.ofx.bundle`) is proprietary
+  software by Werewolf Dynamics.
+- The OBS Studio video effect filter (`obs/` -> `wdfilm-obs.dll`) is a
+  standalone open-source plugin licensed under the GNU General Public License,
+  version 2 or later (GPL-2.0-or-later; see `obs/LICENSE`). It links zero
+  proprietary `wdfilm` engine code and zero LibRaw code; it loads pre-baked
+  LUT images (.png) or standard 3D .cube files and runs GPU halation, grain,
+  vignette, and color trim shaders inside OBS Studio.
+
+2. Third-Party Components Used by the Main `wdfilm` Suite
+---------------------------------------------------------
+
+LibRaw 0.22.3 (used by `wdfilm` and `wdfilm_cli` only; NOT linked into `wdfilm.ofx` or `wdfilm-obs`)
+  Upstream: https://github.com/LibRaw/LibRaw
+  License Elected: Common Development and Distribution License, Version 1.0 (CDDL-1.0)
+  (LibRaw is dual-licensed by upstream under LGPL-2.1 or CDDL-1.0. Werewolf
+  Dynamics distributes unmodified LibRaw 0.22.3 under the CDDL-1.0 option.)
+  CDDL-1.0 text: https://opensource.org/licenses/CDDL-1.0
+
+Google Dawn (WebGPU Native Implementation)
+  Upstream: https://dawn.googlesource.com/dawn
+  License: BSD-3-Clause
+
+OpenFX 1.4 C API Headers (used by `wdfilm.ofx`)
+  Upstream: https://github.com/AcademySoftwareFoundation/openfx
+  License: BSD-3-Clause
+
+Dear ImGui v1.93.1-docking (used by `wdfilm` desktop/browser app)
+  Upstream: https://github.com/ocornut/imgui
+  License: MIT
+
+GLFW 3.4 (used by `wdfilm` desktop app)
+  Upstream: https://github.com/glfw/glfw
+  License: zlib/libpng
+
+nlohmann/json v3.12.0
+  Upstream: https://github.com/nlohmann/json
+  License: MIT
+
+zlib v1.3.1
+  Upstream: https://github.com/madler/zlib
+  License: zlib License
+
+Independent JPEG Group (IJG) libjpeg v9f
+  Upstream: https://github.com/libsdl-org/jpeg
+  License: IJG License ("this software is based in part on the work of the Independent JPEG Group")
+
+tinyexr
+  Upstream: https://github.com/syoyo/tinyexr
+  License: BSD-3-Clause
+
+stb (stb_image.h / stb_image_write.h)
+  Upstream: https://github.com/nothings/stb
+  License: Public Domain (Unlicense) / MIT-0
+
+3. Third-Party Components Used by Standalone `obs/` (`wdfilm-obs`)
+------------------------------------------------------------------
+
+OBS Studio (libobs) 32.0.1
+  Upstream: https://github.com/obsproject/obs-studio
+  License: GNU General Public License, version 2 or later (GPL-2.0-or-later)
+
+stb_image.h (PNG LUT decoding)
+  Upstream: https://github.com/nothings/stb
+  License: Public Domain (Unlicense) / MIT-0
