@@ -3,7 +3,9 @@
 WD Film is a film darkroom for still photos, DaVinci Resolve video grading, and OBS streams, made by Werewolf Dynamics.
 
 **Try it in your browser:** [xbombjackx.github.io/wdfilm-releases](https://xbombjackx.github.io/wdfilm-releases/)
-Works in desktop Chrome and Edge (WebGPU). Everything runs locally on your graphics card, so your photos are never uploaded anywhere.
+Everything runs locally on your graphics card via WebGPU, so your photos are never uploaded anywhere.
+
+**Browser requirement (GPU + Hardware Acceleration):** Running WD Film in the browser requires a working GPU and a desktop WebGPU browser (Chrome or Edge) with **graphics acceleration turned ON**. If you previously turned hardware acceleration off for OBS or Discord screen capture, turn *"Use graphics acceleration when available"* back on in `chrome://settings/system` (or `edge://settings/system`) and relaunch, or the viewport will stay blank.
 
 ## Windows Downloads
 
