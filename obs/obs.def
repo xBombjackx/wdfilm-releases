@@ -38,10 +38,15 @@ EXPORTS
     obs_data_get_double
     obs_data_get_int
     obs_data_get_string
+    obs_data_has_user_value
+    obs_data_release
     obs_data_set_default_bool
     obs_data_set_default_double
     obs_data_set_default_int
     obs_data_set_default_string
+    obs_data_set_double
+    obs_data_set_int
+    obs_data_set_string
     obs_enter_graphics
     obs_filter_get_parent
     obs_filter_get_target
@@ -66,6 +71,7 @@ EXPORTS
     obs_source_get_base_width
     obs_source_get_color_space
     obs_source_get_output_flags
+    obs_source_get_settings
     obs_source_process_filter_begin_with_color_space
     obs_source_process_filter_tech_end
     obs_source_skip_video_filter

@@ -19,6 +19,11 @@ struct ObsStockEntry {
     std::string category;
     bool is_monochrome = false;
     float halation_color[3] = { 1.0f, 0.28f, 0.05f };
+    float default_halation_strength = 0.20f;
+    float default_halation_threshold = 0.85f;
+    float default_grain_amount = 0.35f;
+    float default_vignette = 0.0f;
+    int default_grain_format = 1; // 0=16mm, 1=35mm, 2=6x7
 };
 
 struct ObsLoadedLut {

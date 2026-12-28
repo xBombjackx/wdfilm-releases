@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>WD Film</string>
+    <key>CFBundleExecutable</key>
+    <string>wdfilm-obs</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.werewolfdynamics.wdfilm.obs</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>wdfilm-obs</string>
+    <key>CFBundlePackageType</key>
+    <string>BNDL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@WDFILM_OBS_PLIST_VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@WDFILM_OBS_PLIST_VERSION@</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>@WDFILM_OBS_MACOS_MIN_VERSION@</string>
+</dict>
+</plist>

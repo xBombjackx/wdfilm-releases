@@ -14,17 +14,32 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
 
-OBS_DECLARE_MODULE()
+// Target OBS Studio 30.0+ ABI so a single binary loads across OBS 30.x, 31.x, and 32.x+
+// (obs_open_module rejects modules whose major.minor exceeds the host's LIBOBS_API_VER).
+static obs_module_t* obs_module_pointer = nullptr;
+MODULE_EXPORT void obs_module_set_pointer(obs_module_t* module);
+void obs_module_set_pointer(obs_module_t* module) {
+    obs_module_pointer = module;
+}
+obs_module_t* obs_current_module(void) {
+    return obs_module_pointer;
+}
+MODULE_EXPORT uint32_t obs_module_ver(void);
+uint32_t obs_module_ver(void) {
+    return MAKE_SEMANTIC_VERSION(30, 0, 0);
+}
 OBS_MODULE_USE_DEFAULT_LOCALE("wdfilm-obs", "en-US")
 
 namespace {
 
 constexpr const char* kSettingStock             = "stock_id";
+constexpr const char* kSettingPrevStock         = "_prev_stock_id";
 constexpr const char* kSettingCustomLutPath     = "custom_lut_path";
 constexpr const char* kSettingLookAmount        = "look_amount";
 constexpr const char* kSettingExposure          = "exposure_ev";
@@ -94,12 +109,12 @@ struct WdFilmFilter {
     float look_amount        = 1.0f;
     float exposure_gain      = 1.0f;
     struct vec3 wb_gain      = { 1.0f, 1.0f, 1.0f };
-    float halation_strength  = 0.35f;
-    float halation_threshold = 0.80f;
-    float grain_amount       = 0.45f;
+    float halation_strength  = 0.0385f;
+    float halation_threshold = 0.8680f;
+    float grain_amount       = 0.3300f;
     float grain_scale        = 1.35f;
     bool  grain_24fps        = true;
-    float vignette_strength  = 0.15f;
+    float vignette_strength  = 0.0f;
 
     // Grain cadence state
     float elapsed_sec = 0.0f;
@@ -203,6 +218,11 @@ void runKawasePass(WdFilmFilter* f,
                                1.0f / static_cast<float>(std::max(1u, src_h)) };
             gs_effect_set_vec2(f->p_texel_size, &ts);
         }
+        if (f->p_frame_size) {
+            struct vec2 fs = { static_cast<float>(std::max(1u, src_w)),
+                               static_cast<float>(std::max(1u, src_h)) };
+            gs_effect_set_vec2(f->p_frame_size, &fs);
+        }
         if (f->p_exposure_gain)      gs_effect_set_float(f->p_exposure_gain, f->exposure_gain);
         if (f->p_wb_gain)            gs_effect_set_vec3(f->p_wb_gain, &f->wb_gain);
         if (f->p_halation_threshold) gs_effect_set_float(f->p_halation_threshold, f->halation_threshold);
@@ -244,40 +264,88 @@ const char* wdfilm_filter_get_name(void* unused) {
 
 void wdfilm_filter_defaults(obs_data_t* settings) {
     obs_data_set_default_string(settings, kSettingStock, "portrait_400");
+    obs_data_set_default_string(settings, kSettingPrevStock, "portrait_400");
     obs_data_set_default_string(settings, kSettingCustomLutPath, "");
     obs_data_set_default_double(settings, kSettingLookAmount, 1.0);
     obs_data_set_default_double(settings, kSettingExposure, 0.0);
     obs_data_set_default_double(settings, kSettingWarmth, 0.0);
     obs_data_set_default_double(settings, kSettingTint, 0.0);
-    obs_data_set_default_double(settings, kSettingHalationStrength, 0.35);
-    obs_data_set_default_double(settings, kSettingHalationThreshold, 0.80);
-    obs_data_set_default_double(settings, kSettingGrainAmount, 0.45);
+    obs_data_set_default_double(settings, kSettingHalationStrength, 0.0385);
+    obs_data_set_default_double(settings, kSettingHalationThreshold, 0.8680);
+    obs_data_set_default_double(settings, kSettingGrainAmount, 0.3300);
     obs_data_set_default_int(settings, kSettingGrainFormat, kGrainFormat35mm);
     obs_data_set_default_bool(settings, kSettingGrain24fps, true);
-    obs_data_set_default_double(settings, kSettingVignette, 0.15);
+    obs_data_set_default_double(settings, kSettingVignette, 0.0);
 }
 
 bool onStockChanged(obs_properties_t* props, obs_property_t* property, obs_data_t* settings) {
     UNUSED_PARAMETER(property);
-    const char* stock = obs_data_get_string(settings, kSettingStock);
-    const bool is_custom = (stock && std::strcmp(stock, kCustomStockId) == 0);
+    const char* stock_cstr = obs_data_get_string(settings, kSettingStock);
+    const std::string stock = (stock_cstr && stock_cstr[0] != '\0') ? stock_cstr : "portrait_400";
+    const bool is_custom = (stock == kCustomStockId);
     obs_property_t* p_path = obs_properties_get(props, kSettingCustomLutPath);
     if (p_path) {
         obs_property_set_visible(p_path, is_custom);
+    }
+    const char* prev_cstr = obs_data_get_string(settings, kSettingPrevStock);
+    if (settings && !obs_data_has_user_value(settings, kSettingPrevStock)) {
+        obs_data_set_string(settings, kSettingPrevStock, stock.c_str());
+        return true;
+    }
+    const std::string prev = prev_cstr ? prev_cstr : "";
+    if (stock != prev) {
+        if (!is_custom) {
+            if (const auto* entry = findStockEntry(stock)) {
+                if (entry->id == stock) {
+                    obs_data_set_double(settings, kSettingHalationStrength, entry->default_halation_strength);
+                    obs_data_set_double(settings, kSettingHalationThreshold, entry->default_halation_threshold);
+                    obs_data_set_double(settings, kSettingGrainAmount, entry->default_grain_amount);
+                    obs_data_set_double(settings, kSettingVignette, entry->default_vignette);
+                    obs_data_set_int(settings, kSettingGrainFormat, entry->default_grain_format);
+                }
+            }
+        }
+        obs_data_set_string(settings, kSettingPrevStock, stock.c_str());
     }
     return true;
 }
 
 obs_properties_t* wdfilm_filter_properties(void* data) {
-    UNUSED_PARAMETER(data);
+    bool initial_is_custom = false;
+    if (data != nullptr) {
+        auto* f = static_cast<WdFilmFilter*>(data);
+        if (f->context != nullptr) {
+            obs_data_t* cur_settings = obs_source_get_settings(f->context);
+            if (cur_settings != nullptr) {
+                const char* cur_stock = obs_data_get_string(cur_settings, kSettingStock);
+                initial_is_custom = (cur_stock != nullptr && std::strcmp(cur_stock, kCustomStockId) == 0);
+                obs_data_release(cur_settings);
+            }
+        }
+    }
+
     obs_properties_t* props = obs_properties_create();
 
     obs_property_t* stock_list = obs_properties_add_list(
         props, kSettingStock, obs_module_text("Stock"),
         OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+    static const char* kCatOrder[] = { "Color Negative", "Slide", "Cinema", "Black & White", "Vintage & Lo-Fi" };
+    for (const char* cat : kCatOrder) {
+        for (const auto& stock : g_stock_catalog) {
+            if (stock.category != cat) continue;
+            std::string label = "[" + stock.category + "] " + stock.display_name;
+            obs_property_list_add_string(stock_list, label.c_str(), stock.id.c_str());
+        }
+    }
     for (const auto& stock : g_stock_catalog) {
-        std::string label = stock.display_name + "  [" + stock.category + "]";
-        obs_property_list_add_string(stock_list, label.c_str(), stock.id.c_str());
+        bool known = false;
+        for (const char* cat : kCatOrder) {
+            if (stock.category == cat) { known = true; break; }
+        }
+        if (!known) {
+            std::string label = "[" + stock.category + "] " + stock.display_name;
+            obs_property_list_add_string(stock_list, label.c_str(), stock.id.c_str());
+        }
     }
     obs_property_list_add_string(stock_list, obs_module_text("CustomLutOption"), kCustomStockId);
     obs_property_set_modified_callback(stock_list, onStockChanged);
@@ -290,7 +358,7 @@ obs_properties_t* wdfilm_filter_properties(void* data) {
         stocks_dir ? stocks_dir : "");
     bfree(stocks_dir);
     if (p_path) {
-        obs_property_set_visible(p_path, false);
+        obs_property_set_visible(p_path, initial_is_custom);
     }
 
     obs_properties_add_float_slider(props, kSettingLookAmount, obs_module_text("LookAmount"), 0.0, 1.0, 0.01);
@@ -323,6 +391,9 @@ void wdfilm_filter_update(void* data, obs_data_t* settings) {
 
     const char* stock_cstr = obs_data_get_string(settings, kSettingStock);
     const std::string stock_id = (stock_cstr && stock_cstr[0] != '\0') ? stock_cstr : "portrait_400";
+    if (settings && !obs_data_has_user_value(settings, kSettingPrevStock)) {
+        obs_data_set_string(settings, kSettingPrevStock, stock_id.c_str());
+    }
     const char* custom_cstr = obs_data_get_string(settings, kSettingCustomLutPath);
     const std::string custom_path = (custom_cstr && custom_cstr[0] != '\0') ? custom_cstr : "";
 
@@ -415,7 +486,12 @@ void* wdfilm_filter_create(obs_data_t* settings, obs_source_t* context) {
         blog(LOG_ERROR, "[wdfilm-obs] Could not locate wdfilm.effect in plugin data folder");
     }
 
-    obs_source_update(context, settings);
+    if (settings && !obs_data_has_user_value(settings, kSettingPrevStock)) {
+        const char* stock_cstr = obs_data_get_string(settings, kSettingStock);
+        const std::string stock_id = (stock_cstr && stock_cstr[0] != '\0') ? stock_cstr : "portrait_400";
+        obs_data_set_string(settings, kSettingPrevStock, stock_id.c_str());
+    }
+    wdfilm_filter_update(f, settings);
     return f;
 }
 
@@ -636,7 +712,9 @@ bool obs_module_load(void) {
     g_wdfilm_filter_info.video_render          = wdfilm_filter_render;
     g_wdfilm_filter_info.video_get_color_space = wdfilm_filter_get_color_space;
 
-    obs_register_source(&g_wdfilm_filter_info);
+    const size_t reg_size = offsetof(struct obs_source_info, video_get_color_space) +
+                            sizeof(g_wdfilm_filter_info.video_get_color_space);
+    obs_register_source_s(&g_wdfilm_filter_info, reg_size);
     blog(LOG_INFO, "[wdfilm-obs] Loaded standalone GPLv2 WD Film GPU filter (%zu pre-baked stocks)",
          g_stock_catalog.size());
     return true;

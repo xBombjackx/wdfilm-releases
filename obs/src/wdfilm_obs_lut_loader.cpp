@@ -190,10 +190,16 @@ bool loadCubeLut(const std::vector<uint8_t>& bytes, ObsLoadedLut& out_lut, std::
     stream.imbue(std::locale::classic());
 
     uint32_t n = 0;
-    float dmin[3] = { 0.0f, 0.0f, 0.0f };
-    float dmax[3] = { 1.0f, 1.0f, 1.0f };
-    std::vector<uint16_t> rgba16f;
-    const uint16_t one_h = floatToHalf(1.0f);
+    uint32_t n1d = 0;
+    bool has_domain_min = false;
+    bool has_domain_max = false;
+    float domain_min[3] = { 0.0f, 0.0f, 0.0f };
+    float domain_max[3] = { 1.0f, 1.0f, 1.0f };
+    bool has_1d_range = false;
+    float range_1d[2] = { 0.0f, 1.0f };
+    bool has_3d_range = false;
+    float range_3d[2] = { 0.0f, 1.0f };
+    std::vector<float> raw_rgb;
 
     std::string line;
     while (std::getline(stream, line)) {
@@ -211,59 +217,208 @@ bool loadCubeLut(const std::vector<uint8_t>& bytes, ObsLoadedLut& out_lut, std::
             continue;
         } else if (head == "LUT_3D_SIZE") {
             uint32_t sz = 0;
-            if (!(ls >> sz) || sz < 2u || sz > 128u) {
-                out_error = "Invalid LUT_3D_SIZE in .cube file (expected 2..128)";
+            if (!(ls >> sz) || sz < 2u || sz > 129u) {
+                out_error = "Invalid LUT_3D_SIZE in .cube file (expected 2..129)";
                 return false;
             }
             n = sz;
-            rgba16f.reserve(static_cast<size_t>(n) * n * n * 4u);
         } else if (head == "LUT_1D_SIZE") {
-            out_error = "1D .cube LUTs are not supported; export a 3D .cube LUT";
-            return false;
+            uint32_t sz = 0;
+            if (!(ls >> sz) || sz < 2u || sz > 65536u) {
+                out_error = "Invalid LUT_1D_SIZE in .cube file (expected 2..65536)";
+                return false;
+            }
+            n1d = sz;
+        } else if (head == "LUT_1D_INPUT_RANGE") {
+            float lo = 0.0f, hi = 1.0f;
+            if (!(ls >> lo >> hi) || !std::isfinite(lo) || !std::isfinite(hi) || lo >= hi) {
+                out_error = "Invalid LUT_1D_INPUT_RANGE in .cube file";
+                return false;
+            }
+            has_1d_range = true;
+            range_1d[0] = lo;
+            range_1d[1] = hi;
+        } else if (head == "LUT_3D_INPUT_RANGE") {
+            float lo = 0.0f, hi = 1.0f;
+            if (!(ls >> lo >> hi) || !std::isfinite(lo) || !std::isfinite(hi) || lo >= hi) {
+                out_error = "Invalid LUT_3D_INPUT_RANGE in .cube file";
+                return false;
+            }
+            has_3d_range = true;
+            range_3d[0] = lo;
+            range_3d[1] = hi;
         } else if (head == "DOMAIN_MIN") {
             float a = 0.0f, b = 0.0f, c = 0.0f;
-            if (ls >> a >> b >> c && std::isfinite(a) && std::isfinite(b) && std::isfinite(c)) {
-                dmin[0] = a; dmin[1] = b; dmin[2] = c;
+            if (!(ls >> a >> b >> c) || !std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c)) {
+                out_error = "Invalid DOMAIN_MIN in .cube file";
+                return false;
             }
+            has_domain_min = true;
+            domain_min[0] = a; domain_min[1] = b; domain_min[2] = c;
         } else if (head == "DOMAIN_MAX") {
             float a = 1.0f, b = 1.0f, c = 1.0f;
-            if (ls >> a >> b >> c && std::isfinite(a) && std::isfinite(b) && std::isfinite(c)) {
-                dmax[0] = a; dmax[1] = b; dmax[2] = c;
+            if (!(ls >> a >> b >> c) || !std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c)) {
+                out_error = "Invalid DOMAIN_MAX in .cube file";
+                return false;
             }
+            has_domain_max = true;
+            domain_max[0] = a; domain_max[1] = b; domain_max[2] = c;
         } else {
             float r = 0.0f, g = 0.0f, b = 0.0f;
             if (parseFloatClassic(head, r) && (ls >> g >> b) && std::isfinite(g) && std::isfinite(b)) {
-                rgba16f.push_back(floatToHalf(srgbToLinear(r)));
-                rgba16f.push_back(floatToHalf(srgbToLinear(g)));
-                rgba16f.push_back(floatToHalf(srgbToLinear(b)));
-                rgba16f.push_back(one_h);
+                raw_rgb.push_back(r);
+                raw_rgb.push_back(g);
+                raw_rgb.push_back(b);
             }
         }
     }
 
     if (n < 2u) {
-        out_error = "Missing LUT_3D_SIZE in .cube file";
-        return false;
-    }
-    for (int c = 0; c < 3; ++c) {
-        if (dmin[c] >= dmax[c]) {
-            out_error = "Invalid DOMAIN_MIN >= DOMAIN_MAX in .cube file";
-            return false;
-        }
-    }
-    const size_t expected = static_cast<size_t>(n) * n * n * 4u;
-    if (rgba16f.size() != expected) {
-        out_error = "Truncated or malformed .cube LUT: expected " + std::to_string(expected / 4u) +
-                    " entries, got " + std::to_string(rgba16f.size() / 4u);
+        out_error = (n1d >= 2u)
+            ? "1D-only .cube LUTs are not supported; export a 3D .cube LUT"
+            : "Missing LUT_3D_SIZE in .cube file";
         return false;
     }
 
+    float shaper_min[3] = { 0.0f, 0.0f, 0.0f };
+    float shaper_max[3] = { 1.0f, 1.0f, 1.0f };
+    float lut3d_min[3]  = { 0.0f, 0.0f, 0.0f };
+    float lut3d_max[3]  = { 1.0f, 1.0f, 1.0f };
+
+    if (n1d >= 2u) {
+        // Per Adobe Cube LUT 1.0, DOMAIN_MIN/DOMAIN_MAX specify the input domain of the first
+        // table (the 1D shaper) while the downstream 3D table spans [0, 1] unless an explicit
+        // LUT_3D_INPUT_RANGE override is also present. LUT_1D_INPUT_RANGE explicitly sets the
+        // 1D shaper input range.
+        if (has_domain_min) {
+            for (int c = 0; c < 3; ++c) shaper_min[c] = domain_min[c];
+        }
+        if (has_domain_max) {
+            for (int c = 0; c < 3; ++c) shaper_max[c] = domain_max[c];
+        }
+        if (has_1d_range) {
+            for (int c = 0; c < 3; ++c) {
+                shaper_min[c] = range_1d[0];
+                shaper_max[c] = range_1d[1];
+            }
+        }
+        if (has_3d_range) {
+            for (int c = 0; c < 3; ++c) {
+                lut3d_min[c] = range_3d[0];
+                lut3d_max[c] = range_3d[1];
+            }
+        }
+        for (int c = 0; c < 3; ++c) {
+            if (shaper_min[c] >= shaper_max[c] || lut3d_min[c] >= lut3d_max[c]) {
+                out_error = "Invalid shaper or 3D input domain in .cube file";
+                return false;
+            }
+        }
+    } else {
+        if (has_domain_min) {
+            for (int c = 0; c < 3; ++c) lut3d_min[c] = domain_min[c];
+        }
+        if (has_domain_max) {
+            for (int c = 0; c < 3; ++c) lut3d_max[c] = domain_max[c];
+        }
+        if (has_3d_range) {
+            for (int c = 0; c < 3; ++c) {
+                lut3d_min[c] = range_3d[0];
+                lut3d_max[c] = range_3d[1];
+            }
+        }
+        for (int c = 0; c < 3; ++c) {
+            if (lut3d_min[c] >= lut3d_max[c]) {
+                out_error = "Invalid DOMAIN_MIN >= DOMAIN_MAX in .cube file";
+                return false;
+            }
+        }
+    }
+
+    const size_t entries_3d = static_cast<size_t>(n) * n * n;
+    const size_t expected_entries = static_cast<size_t>(n1d) + entries_3d;
+    if (raw_rgb.size() != expected_entries * 3u) {
+        out_error = "Truncated or malformed .cube LUT: expected " + std::to_string(expected_entries) +
+                    " entries, got " + std::to_string(raw_rgb.size() / 3u);
+        return false;
+    }
+
+    const uint16_t one_h = floatToHalf(1.0f);
+    const uint32_t out_n = (n1d >= 2u) ? std::max<uint32_t>(n, 33u) : n;
+    const size_t out_entries_3d = static_cast<size_t>(out_n) * out_n * out_n;
+    std::vector<uint16_t> rgba16f;
+    rgba16f.resize(out_entries_3d * 4u);
+    const float* lut3d = raw_rgb.data() + static_cast<size_t>(n1d) * 3u;
+
+    float out_dmin[3] = { lut3d_min[0], lut3d_min[1], lut3d_min[2] };
+    float out_dmax[3] = { lut3d_max[0], lut3d_max[1], lut3d_max[2] };
+
+    if (n1d >= 2u) {
+        auto evalShaper = [&](float u, int c) -> float {
+            const float norm = std::clamp((u - shaper_min[c]) / (shaper_max[c] - shaper_min[c]), 0.0f, 1.0f);
+            const float f = norm * static_cast<float>(n1d - 1u);
+            const uint32_t i0 = std::min<uint32_t>(n1d - 2u, static_cast<uint32_t>(f));
+            const float t = f - static_cast<float>(i0);
+            return raw_rgb[static_cast<size_t>(i0) * 3u + c] * (1.0f - t)
+                 + raw_rgb[static_cast<size_t>(i0 + 1u) * 3u + c] * t;
+        };
+        auto sample3d = [&](float ur, float ug, float ub, float out[3]) {
+            const float fr = std::clamp((ur - lut3d_min[0]) / (lut3d_max[0] - lut3d_min[0]), 0.0f, 1.0f) * static_cast<float>(n - 1u);
+            const float fg = std::clamp((ug - lut3d_min[1]) / (lut3d_max[1] - lut3d_min[1]), 0.0f, 1.0f) * static_cast<float>(n - 1u);
+            const float fb = std::clamp((ub - lut3d_min[2]) / (lut3d_max[2] - lut3d_min[2]), 0.0f, 1.0f) * static_cast<float>(n - 1u);
+            const uint32_t x0 = std::min<uint32_t>(n - 2u, static_cast<uint32_t>(fr));
+            const uint32_t y0 = std::min<uint32_t>(n - 2u, static_cast<uint32_t>(fg));
+            const uint32_t z0 = std::min<uint32_t>(n - 2u, static_cast<uint32_t>(fb));
+            const float tx = fr - static_cast<float>(x0);
+            const float ty = fg - static_cast<float>(y0);
+            const float tz = fb - static_cast<float>(z0);
+            auto at = [&](uint32_t x, uint32_t y, uint32_t z, int c) {
+                return lut3d[((static_cast<size_t>(z) * n + y) * n + x) * 3u + c];
+            };
+            for (int c = 0; c < 3; ++c) {
+                const float c00 = at(x0, y0, z0, c) * (1.0f - tx) + at(x0 + 1, y0, z0, c) * tx;
+                const float c10 = at(x0, y0 + 1, z0, c) * (1.0f - tx) + at(x0 + 1, y0 + 1, z0, c) * tx;
+                const float c01 = at(x0, y0, z0 + 1, c) * (1.0f - tx) + at(x0 + 1, y0, z0 + 1, c) * tx;
+                const float c11 = at(x0, y0 + 1, z0 + 1, c) * (1.0f - tx) + at(x0 + 1, y0 + 1, z0 + 1, c) * tx;
+                const float c0 = c00 * (1.0f - ty) + c10 * ty;
+                const float c1 = c01 * (1.0f - ty) + c11 * ty;
+                out[c] = c0 * (1.0f - tz) + c1 * tz;
+            }
+        };
+        const float inv_nm1 = 1.0f / static_cast<float>(out_n - 1u);
+        for (uint32_t ib = 0; ib < out_n; ++ib) {
+            const float sb = evalShaper(static_cast<float>(ib) * inv_nm1, 2);
+            for (uint32_t ig = 0; ig < out_n; ++ig) {
+                const float sg = evalShaper(static_cast<float>(ig) * inv_nm1, 1);
+                for (uint32_t ir = 0; ir < out_n; ++ir) {
+                    const float sr = evalShaper(static_cast<float>(ir) * inv_nm1, 0);
+                    float rgb[3];
+                    sample3d(sr, sg, sb, rgb);
+                    const size_t dst = ((static_cast<size_t>(ib) * out_n + ig) * out_n + ir) * 4u;
+                    rgba16f[dst + 0u] = floatToHalf(srgbToLinear(rgb[0]));
+                    rgba16f[dst + 1u] = floatToHalf(srgbToLinear(rgb[1]));
+                    rgba16f[dst + 2u] = floatToHalf(srgbToLinear(rgb[2]));
+                    rgba16f[dst + 3u] = one_h;
+                }
+            }
+        }
+        out_dmin[0] = out_dmin[1] = out_dmin[2] = 0.0f;
+        out_dmax[0] = out_dmax[1] = out_dmax[2] = 1.0f;
+    } else {
+        for (size_t i = 0; i < entries_3d; ++i) {
+            rgba16f[i * 4u + 0u] = floatToHalf(srgbToLinear(lut3d[i * 3u + 0u]));
+            rgba16f[i * 4u + 1u] = floatToHalf(srgbToLinear(lut3d[i * 3u + 1u]));
+            rgba16f[i * 4u + 2u] = floatToHalf(srgbToLinear(lut3d[i * 3u + 2u]));
+            rgba16f[i * 4u + 3u] = one_h;
+        }
+    }
+
     out_lut = ObsLoadedLut{};
-    out_lut.size = n;
+    out_lut.size = out_n;
     out_lut.rgba16f = std::move(rgba16f);
     for (int c = 0; c < 3; ++c) {
-        out_lut.domain_min[c] = dmin[c];
-        out_lut.domain_max[c] = dmax[c];
+        out_lut.domain_min[c] = out_dmin[c];
+        out_lut.domain_max[c] = out_dmax[c];
     }
     return true;
 }
@@ -308,6 +463,14 @@ bool loadStockManifest(const std::string& manifest_path_utf8,
             e.halation_color[0] = std::max(0.0f, hr);
             e.halation_color[1] = std::max(0.0f, hg);
             e.halation_color[2] = std::max(0.0f, hb);
+        }
+        if (cols.size() >= 12u) {
+            float dh = 0.20f, dt = 0.85f, dg = 0.35f, dv = 0.0f, dfmt = 1.0f;
+            if (parseFloatClassic(cols[7], dh)) e.default_halation_strength = std::clamp(dh, 0.0f, 2.0f);
+            if (parseFloatClassic(cols[8], dt)) e.default_halation_threshold = std::clamp(dt, 0.30f, 1.50f);
+            if (parseFloatClassic(cols[9], dg)) e.default_grain_amount = std::clamp(dg, 0.0f, 2.0f);
+            if (parseFloatClassic(cols[10], dv)) e.default_vignette = std::clamp(dv, 0.0f, 1.5f);
+            if (parseFloatClassic(cols[11], dfmt)) e.default_grain_format = std::clamp(static_cast<int>(std::lround(dfmt)), 0, 2);
         }
         out_stocks.push_back(std::move(e));
     }
